@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Судоку</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #1e1f26; color: #e8e8ef;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    user-select: none;
+    padding: 10px;
+  }
+  h1 { font-weight: 600; letter-spacing: 2px; margin: 6px 0; }
+
+  .modes {
+    display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
+    margin-bottom: 10px; width: min(96vw, 620px);
+  }
+  .modes button {
+    padding: 7px 12px; font-size: 13px; border-radius: 999px;
+    background: #2f3242; border: 1px solid #454a60;
+  }
+  .modes button.active {
+    background: #3f6fd8; border-color: #6f9bff; color: #fff;
+  }
+
+  .board {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    width: min(92vw, 460px);
+    aspect-ratio: 1;
+    background: #2b2d38;
+    border: 3px solid #8b8fa8;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .cell {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    font-size: min(6vw, 28px);
+    font-weight: 500;
+    border: 1px solid #3d4050;
+    cursor: pointer;
+    transition: background .12s;
+  }
+  .cell:nth-child(3n) { border-right: 2px solid #8b8fa8; }
+  .cell:nth-child(9n) { border-right: none; }
+  .cell:nth-child(n+19):nth-child(-n+27),
+  .cell:nth-child(n+46):nth-child(-n+54) { border-bottom: 2px solid #8b8fa8; }
+  .cell.given { color: #9ecbff; font-weight: 700; cursor: default; }
+  .cell.selected { background: #3a4a6b; }
+  .cell.highlight { background: #303748; }
+  .cell.same { background: #35435c; }
+  .cell.error { color: #ff6b6b; }
+  .cell.selected.error { background: #5a2a2a; }
+
+  /* Панель счётчика оставшихся цифр */
+  .counter {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    gap: 6px;
+    width: min(92vw, 460px);
+  }
+  .counter .item {
+    display: flex; flex-direction: column; align-items: center;
+    background: #2f3242; border: 1px solid #454a60;
+    border-radius: 8px; padding: 4px 0 6px;
+    font-size: 15px; line-height: 1.1;
+    transition: opacity .15s, background .15s;
+  }
+  .counter .item .num { font-weight: 700; font-size: 17px; }
+  .counter .item .left { font-size: 11px; color: #9ecbff; }
+  .counter .item.done { opacity: .35; background: #262832; }
+  .counter .item.done .num { text-decoration: line-through; }
+
+  .controls { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  button {
+    background: #3a3d4d; color: #e8e8ef; border: 1px solid #555a70;
+    padding: 10px 16px; border-radius: 8px; font-size: 15px; cursor: pointer;
+    transition: background .12s;
+  }
+  button:hover { background: #4a4e63; }
+  button:active { transform: translateY(1px); }
+
+  .numpad {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 6px;
+    width: min(92vw, 460px);
+  }
+  .numpad button { padding: 12px 0; font-size: 18px; }
+  .status { margin-top: 10px; min-height: 22px; font-size: 15px; color: #9ecbff; text-align:center; }
+  .info { font-size: 13px; color: #8b90a8; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+  <h1>СУДОКУ</h1>
+
+  <div class="modes" id="modes"></div>
+  <div class="info" id="info"></div>
+
+  <div class="board" id="board"></div>
+  <div class="counter" id="counter"></div>
+  <div class="numpad" id="numpad"></div>
+
+  <div class="controls">
+    <button id="newGame">Новая игра</button>
+    <button id="check">Проверить</button>
+    <button id="hint">Подсказка</button>
+    <button id="solve">Решить</button>
+  </div>
+
+  <div class="status" id="status"></div>
+
+<script>
+const boardEl = document.getElementById('board');
+const numpadEl = document.getElementById('numpad');
+const counterEl = document.getElementById('counter');
+const statusEl = document.getElementById('status');
+const modesEl = document.getElementById('modes');
+const infoEl = document.getElementById('info');
+
+/* ---------- Уровни сложности ---------- */
+const LEVELS = [
+  { name: 'Новичок',       remove: 35, minGiven: 46 },
+  { name: 'Любитель',      remove: 41, minGiven: 40 },
+  { name: 'Нормально',     remove: 45, minGiven: 36 },
+  { name: 'Среднее',       remove: 49, minGiven: 32 },
+  { name: 'Сложно',        remove: 53, minGiven: 28 },
+  { name: 'Очень сложно',  remove: 57, minGiven: 24 },
+  { name: 'Эксперт',       remove: 61, minGiven: 20 },
+  { name: 'Адский',        remove: 64, minGiven: 17 },
+];
+
+let currentLevel = 0;
+let puzzle = [], solution = [], grid = [], selected = null, given = [];
+
+/* ---------- Утилиты ---------- */
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function canPlace(board, r, c, v) {
+  for (let i = 0; i < 9; i++) {
+    if (board[r * 9 + i] === v) return false;
+    if (board[i * 9 + c] === v) return false;
+  }
+  const br = Math.floor(r / 3) * 3, bc = Math.floor(c / 3) * 3;
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++)
+      if (board[(br + i) * 9 + (bc + j)] === v) return false;
+  return true;
+}
+
+function fillBoard(board, pos = 0) {
+  if (pos === 81) return true;
+  if (board[pos] !== 0) return fillBoard(board, pos + 1);
+  const r = Math.floor(pos / 9), c = pos % 9;
+  for (const v of shuffle([1,2,3,4,5,6,7,8,9])) {
+    if (canPlace(board, r, c, v)) {
+      board[pos] = v;
+      if (fillBoard(board, pos + 1)) return true;
+      board[pos] = 0;
+    }
+  }
+  return false;
+}
+
+function countSolutions(board, limit = 2) {
+  let count = 0;
+  function solve(pos) {
+    if (count >= limit) return;
+    while (pos < 81 && board[pos] !== 0) pos++;
+    if (pos === 81) { count++; return; }
+    const r = Math.floor(pos / 9), c = pos % 9;
+    for (let v = 1; v <= 9; v++) {
+      if (canPlace(board, r, c, v)) {
+        board[pos] = v;
+        solve(pos + 1);
+        board[pos] = 0;
+        if (count >= limit) return;
+      }
+    }
+  }
+  solve(0);
+  return count;
+}
+
+function generatePuzzle(levelIdx) {
+  const level = LEVELS[levelIdx];
+  const full = new Array(81).fill(0);
+  fillBoard(full);
+
+  const p = full.slice();
+  const cells = shuffle([...Array(81).keys()]);
+  let removed = 0;
+
+  for (const idx of cells) {
+    if (removed >= level.remove) break;
+    if (81 - removed <= level.minGiven) break;
+
+    const backup = p[idx];
+    p[idx] = 0;
+    const test = p.slice();
+    if (countSolutions(test, 2) !== 1) {
+      p[idx] = backup;
+    } else {
+      removed++;
+    }
+  }
+  return { puzzle: p, solution: full };
+}
+
+/* ---------- Отрисовка ---------- */
+function renderModes() {
+  modesEl.innerHTML = '';
+  LEVELS.forEach((lvl, i) => {
+    const b = document.createElement('button');
+    b.textContent = lvl.name;
+    if (i === currentLevel) b.classList.add('active');
+    b.addEventListener('click', () => {
+      currentLevel = i;
+      renderModes();
+      startNewGame();
+    });
+    modesEl.appendChild(b);
+  });
+}
+
+/* Подсчёт: сколько раз каждая цифра уже стоит на поле */
+function digitCounts() {
+  const cnt = new Array(10).fill(0);
+  for (let i = 0; i < 81; i++) {
+    const v = grid[i];
+    if (v >= 1 && v <= 9) cnt[v]++;
+  }
+  return cnt;
+}
+
+function renderCounter() {
+  const cnt = digitCounts();
+  counterEl.innerHTML = '';
+  for (let n = 1; n <= 9; n++) {
+    const left = 9 - cnt[n];
+    const item = document.createElement('div');
+    item.className = 'item';
+    if (left <= 0) item.classList.add('done');
+    item.innerHTML = `<span class="num">${n}</span><span class="left">${left > 0 ? 'осталось ' + left : '✓'}</span>`;
+    // Клик по цифре — быстрый ввод в выбранную клетку
+    item.addEventListener('click', () => inputNumber(n));
+    counterEl.appendChild(item);
+  }
+}
+
+function render() {
+  boardEl.innerHTML = '';
+  for (let i = 0; i < 81; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    cell.dataset.idx = i;
+    const v = grid[i];
+    if (v !== 0) cell.textContent = v;
+    if (given[i]) cell.classList.add('given');
+
+    if (selected !== null) {
+      const sr = Math.floor(selected / 9), sc = selected % 9;
+      const r = Math.floor(i / 9), c = i % 9;
+      if (selected === i) cell.classList.add('selected');
+      else if (r === sr || c === sc ||
+               (Math.floor(r/3) === Math.floor(sr/3) && Math.floor(c/3) === Math.floor(sc/3)))
+        cell.classList.add('highlight');
+      if (v !== 0 && v === grid[selected] && selected !== i)
+        cell.classList.add('same');
+    }
+
+    if (v !== 0 && !isValidCell(i)) cell.classList.add('error');
+
+    cell.addEventListener('click', () => {
+      selected = i;
+      render();
+    });
+    boardEl.appendChild(cell);
+  }
+  renderCounter();
+
+  const givenCount = given.filter(Boolean).length;
+  infoEl.textContent = `Уровень: ${LEVELS[currentLevel].name} · подсказок: ${givenCount} · пустых: ${81 - givenCount}`;
+}
+
+function isValidCell(idx) {
+  const r = Math.floor(idx / 9), c = idx % 9;
+  const v = grid[idx];
+  for (let i = 0; i < 9; i++) {
+    if (i !== c && grid[r * 9 + i] === v) return false;
+    if (i !== r && grid[i * 9 + c] === v) return false;
+  }
+  const br = Math.floor(r / 3) * 3, bc = Math.floor(c / 3) * 3;
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++) {
+      const idx2 = (br + i) * 9 + (bc + j);
+      if (idx2 !== idx && grid[idx2] === v) return false;
+    }
+  return true;
+}
+
+function isSolved() {
+  for (let i = 0; i < 81; i++) {
+    if (grid[i] === 0 || !isValidCell(i)) return false;
+  }
+  return true;
+}
+
+/* ---------- Ввод ---------- */
+function inputNumber(n) {
+  if (selected === null || given[selected]) return;
+  grid[selected] = grid[selected] === n ? 0 : n;
+  render();
+  if (isSolved()) statusEl.textContent = '🎉 Решено!';
+  else statusEl.textContent = '';
+}
+
+function buildNumpad() {
+  numpadEl.innerHTML = '';
+  for (let n = 1; n <= 9; n++) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    b.addEventListener('click', () => inputNumber(n));
+    numpadEl.appendChild(b);
+  }
+  const b = document.createElement('button');
+  b.textContent = '⌫';
+  b.addEventListener('click', () => {
+    if (selected !== null && !given[selected]) {
+      grid[selected] = 0;
+      render();
+    }
+  });
+  numpadEl.appendChild(b);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key >= '1' && e.key <= '9') inputNumber(Number(e.key));
+  else if (e.key === 'Backspace' || e.key === 'Delete') {
+    if (selected !== null && !given[selected]) {
+      grid[selected] = 0;
+      render();
+    }
+  } else if (e.key.startsWith('Arrow') && selected !== null) {
+    const r = Math.floor(selected / 9), c = selected % 9;
+    let nr = r, nc = c;
+    if (e.key === 'ArrowUp') nr = Math.max(0, r - 1);
+    if (e.key === 'ArrowDown') nr = Math.min(8, r + 1);
+    if (e.key === 'ArrowLeft') nc = Math.max(0, c - 1);
+    if (e.key === 'ArrowRight') nc = Math.min(8, c + 1);
+    selected = nr * 9 + nc;
+    render();
+    e.preventDefault();
+  }
+});
+
+/* ---------- Запуск ---------- */
+function startNewGame() {
+  statusEl.textContent = 'Генерация...';
+  setTimeout(() => {
+    const { puzzle: p, solution: s } = generatePuzzle(currentLevel);
+    puzzle = p;
+    solution = s;
+    grid = p.slice();
+    given = p.map(v => v !== 0);
+    selected = null;
+    render();
+    statusEl.textContent = '';
+  }, 20);
+}
+
+document.getElementById('newGame').addEventListener('click', startNewGame);
+
+document.getElementById('check').addEventListener('click', () => {
+  let bad = 0;
+  for (let i = 0; i < 81; i++) {
+    if (grid[i] !== 0 && !isValidCell(i)) bad++;
+  }
+  statusEl.textContent = bad ? `Ошибок: ${bad}` : 'Пока всё верно ✅';
+  render();
+});
+
+document.getElementById('hint').addEventListener('click', () => {
+  const empties = [];
+  for (let i = 0; i < 81; i++) if (!given[i] && grid[i] !== solution[i]) empties.push(i);
+  if (!empties.length) {
+    statusEl.textContent = 'Подсказок больше нет';
+    return;
+  }
+  const idx = empties[Math.floor(Math.random() * empties.length)];
+  grid[idx] = solution[idx];
+  render();
+});
+
+document.getElementById('solve').addEventListener('click', () => {
+  grid = solution.slice();
+  render();
+  statusEl.textContent = 'Решение показано';
+});
+
+/* ---------- Старт ---------- */
+buildNumpad();
+renderModes();
+startNewGame();
+</script>
+</body>
+</html>
